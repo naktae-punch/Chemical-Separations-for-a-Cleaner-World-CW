@@ -23,23 +23,27 @@ def langmuir_analysis(P, q):
     KL = slope / intercept
 
     predicted = slope * P + intercept
-    SS_res = np.sum((P_q - predicted)**2)
+    residuals = P_q - predicted
+
+    SS_res = np.sum((residuals)**2)
     SS_tot = np.sum((P_q - np.mean(P_q))**2)
     R2 = 1 - (SS_res / SS_tot)
 
-    return P, P_q, slope, intercept, qm, KL, R2
+    return P, P_q, slope, intercept, qm, KL, R2, residuals
 
 datasets = [('Romulus', 'N2'), ('Romulus', 'O2'), ('Remus', 'N2'),('Remus', 'O2')]
 
 fig, axes = plt.subplots(2, 2, figsize = (13,9))
-
 axes = axes.flatten()
+
+resid_store = {}
 
 for ax, (adsorbent, adsorbate) in zip(axes, datasets):
 
     P, q = get_isotherm(adsorbent, adsorbate)
+    P, P_q, slope, interecpt, qm, KL, R2, residuals = langmuir_analysis(P, q)
 
-    P, P_q, slope, interecpt, qm, KL, R2 = langmuir_analysis(P, q)
+    resid_store[(adsorbent, adsorbate)] = (P, residuals)
 
     P_fit = np.linspace(min(P), max(P), 100)
     P_q_fit = slope * P_fit + interecpt
@@ -53,16 +57,39 @@ for ax, (adsorbent, adsorbate) in zip(axes, datasets):
     ax.grid(True, linestyle='--', alpha=0.5)
     ax.legend()
 
-    results = (f'$q_m$ = {qm:.4f} mol/kg\n', f'$K_L$ = {KL:.4e} Pa$^{{-1}}$\n', f'$R^2$ = {R2:.5f}')
+    results = (f'$q_m$ = {qm:.4f} mol/kg\n' 
+                f'$K_L$ = {KL:.4e} Pa$^{{-1}}$\n' 
+                f'$R^2$ = {R2:.5f}')
 
-    ax.text(0.05, 0.95, results, transform = ax.transAxes, verticalalignment = 'top', bbox = dict(boxstyle = round, facecolor = 'white', alpha = 0.85))
+    ax.text(0.05, 0.95, results, transform = ax.transAxes, verticalalignment = 'top', bbox = dict(boxstyle = 'round', facecolor = 'white', alpha = 0.85))
 
 fig.suptitle('Langmuir Isotherm Linearisation', fontsize = 16)
 plt.tight_layout()
-
 plt.savefig('Langmuir_Linearisation_All.png', dpi = 300, bbox_inches = 'tight')
-plt.show()
 
+fig_r, axes_r = plt.subplots(2,2, figsize = (13, 9))
+axes_r = axes_r.flatten()
+
+for ax, (adsorbent, adsorbate) in zip(axes_r, datasets):
+
+    P, residuals = resid_store[(adsorbent, adsorbate)]
+
+    ax.scatter(P, residuals, color = 'tab:red')
+    ax.axhline(0, color = 'black', linewidth = 1, linestyle = '--')
+
+    lim = 1.1 * np.max(np.abs(residuals))
+    ax.set_ylim(-lim, lim)
+
+    ax.set_xlabel('Pressure, P [Pa]')
+    ax.set_ylabel('Residual, P/q [Pa kg mol$^{-1}$]')
+    ax.set_title(f'{adsorbent} - {adsorbate}')
+    ax.grid(True, linestyle = '--', alpha = 0.5)
+
+fig_r.suptitle('Langmuir Linearisation Residuals (observed - predicted)', fontsize = 16)
+plt.tight_layout()
+plt.savefig('Langmuir_Residuals_All.png', dpi = 300, bbox_inches = 'tight')
+
+plt.show()
 
 # P_Rom_N2, q_Rom_N2 = get_isotherm('Romulus', 'N2')
 # P_Rom_O2, q_Rom_O2 = get_isotherm('Romulus', 'O2')
