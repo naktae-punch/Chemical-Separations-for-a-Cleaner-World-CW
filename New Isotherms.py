@@ -186,3 +186,205 @@ fig_c.suptitle('Comparison of N2 and O2 Adsorption on Romulus and Remus', fontsi
 plt.tight_layout()
 
 plt.savefig('Gas_Adsorption_Comparison.png', dpi=300, bbox_inches='tight')
+
+
+L = 0.32    #m
+epsilon_b = 0.32
+rho_s = 990  #kg m-3
+R_p = 0.001  #m
+
+tau = 3
+D_m = 7.481e-5   #m2 s-1
+R = 8.314   #m3 Pa mol-1 K-1
+
+T = 303     #K
+P = 100000     #Pa
+u_in = 4.864e-3  #m s-1
+
+v_in = u_in / epsilon_b
+
+Dp = D_m / tau
+
+DL = 0.7 * D_m + v_in * R_p
+
+A = (R * T * rho_s * (1 - epsilon_b) / (P * epsilon_b))
+
+k = 15 * Dp / R_p**2
+
+
+def get_fitted_parameters(adsorbent):
+
+    parameters = {}
+
+    for adsorbate in ['N2', 'O2']:
+        P_data, q_data = get_isotherm(adsorbent, adsorbate)
+
+        model_name, params, q_pred, residuals, R2, RMSE = fit_isotherm(P_data, q_data, adsorbate)
+
+        parameters[adsorbate] = params
+    
+    return parameters
+
+
+def equilibrium_loading(y_N2, y_O2, parameters):
+
+    p_N2 = np.maximum(y_N2 * P, 0.0)
+    p_O2 = np.maximum(y_O2 * P, 0.0)
+
+    N2_params = parameters['N2']
+
+    qm = N2_params['qm']
+    Ks = N2_params['Ks']
+    ns = N2_params['ns']
+
+    q_N2_eq = (qm * (Ks * p_N2)**ns / (1 + (Ks * p_N2)**ns))
+
+    O2_params = parameters['O2']
+
+    KF = O2_params['KF']
+    alpha = 1 / O2_params['n']
+
+    q_O2_eq = KF * p_O2**alpha
+
+    return q_N2_eq, q_O2_eq
+
+
+def breakthrough_model(t, state, parameters, N, dz):
+
+    y_N2 = state[0:N]
+    q_N2 = state[N:2*N]
+
+    y_O2 = state[2*N:3*N]
+    q_O2 = state[3*N:4*N]
+
+    q_N2_eq, q_O2_eq = equilibrium_loading(y_N2, y_O2, parameters)
+
+    dq_N2_dt = k * (q_N2_eq - q_N2)
+    dq_O2_dt = k * (q_O2_eq - q_O2)
+
+    J_N2 = np.zeros(N + 1)
+    J_O2 = np.zeros(N + 1)
+
+    y_N2_feed = 1.0
+    y_O2_feed = 0.0
+
+    J_N2[0] = v_in * y_N2_feed
+    J_O2[0] = v_in * y_O2_feed
+
+    for i in range(1, N):
+
+        grad_y_N2 = (y_N2[i] - y_N2[i - 1]) / dz
+        grad_y_O2 = (y_O2[i] - y_O2[i - 1]) / dz
+
+        y_N2_face = 0.5 * (y_N2[i] + y_N2[i - 1])
+        y_O2_face = 0.5 * (y_O2[i] + y_O2[i - 1])
+
+        J_N2[i] = (v_in * y_N2_face - DL * grad_y_N2)
+        J_O2[i] = (v_in * y_O2_face - DL * grad_y_O2)
+
+    J_N2[N] = v_in * y_N2[-1]
+    J_O2[N] = v_in * y_O2[-1]
+
+    dy_N2_dt = (-(J_N2[1:] - J_N2[:-1]) / dz - A * dq_N2_dt)
+    dy_O2_dt = (-(J_O2[1:] - J_O2[:-1]) / dz - A * dq_O2_dt)
+
+    return np.concatenate([dy_N2_dt, dq_N2_dt, dy_O2_dt, dq_O2_dt])
+
+
+def run_breakthrough(adsorbent, N = 100, t_end = 1400):
+
+    parameters = get_fitted_parameters(adsorbent)
+
+    dz = L / N
+
+    y_N2_initial = np.zeros(N)
+    y_O2_initial = np.ones(N)
+
+    q_N2_eq, q_O2_eq = equilibrium_loading(y_N2_initial, y_O2_initial, parameters)
+
+    q_N2_initial = np.zeros(N)
+    q_O2_initial = q_O2_eq.copy()
+
+    initial_state = np.concatenate([y_N2_initial, q_N2_initial, y_O2_initial, q_O2_initial])
+
+    t_eval = np.linspace(0, t_end, 1000)
+
+    solution = solve_ivp(breakthrough_model, [0, t_end], initial_state, args = (parameters, N, dz), method = 'BDF', t_eval = t_eval)
+
+    y_N2_out = solution.y[N - 1, :]
+
+    return solution.t, y_N2_out, solution
+
+
+def calculate_breakthrough_time(t, y_N2_out, threshold = 0.05):
+    indicies = np.where(y_N2_out >= threshold)[0]
+
+    i = indicies[0]
+
+    if i == 0:
+        return t[0]
+
+    t1 = t[i - 1]
+    t2 = t[i]
+
+    y1 = y_N2_out[i - 1]
+    y2 = y_N2_out[i]
+
+    if y2 == y1:
+        return t2
+
+    t_break = t1 + ((threshold - y1) / (y2 - y1)) * (t2 - t1)
+
+    return t_break
+
+results = {}
+
+for adsorbent in ['Romulus', 'Remus']:
+
+    print(f'\nRunning breakthrough simulation for {adsorbent}...')
+
+    t, y_N2_out, solution = run_breakthrough(adsorbent)
+
+    t_break = calculate_breakthrough_time(t, y_N2_out, threshold = 0.05)
+
+    results[adsorbent] = {
+        'time': t,
+        'y_N2_out': y_N2_out,
+        'breakthrough_time': t_break,
+        'solution': solution
+    }
+
+    print(f'{adsorbent} 5% breakthrough time = ', f'{t_break:.2f} s')
+
+
+
+
+plt.figure(figsize = (10,6))
+
+for adsorbent in ['Romulus', 'Remus']:
+    
+    t = results[adsorbent]['time']
+    y_N2_out = results[adsorbent]['y_N2_out']
+    t_break = results[adsorbent]['breakthrough_time']
+
+    plt.plot(t, y_N2_out, linewidth = 2, label = f'{adsorbent}')
+
+    plt.axvline(t_break, linestyle = '--', alpha = 0.6, label = f'{adsorbent} breakthrough: {t_break:.1f} s')
+
+plt.axhline(0.05, color = 'black', linestyle = ':', label = '5% breakthrough threshold')
+
+plt.xlabel('Time [s]')
+plt.ylabel('Outlet N2 Mole Fraction')
+plt.title('N2 Breakthrough Curves: Romulus vs Remus')
+
+plt.ylim(0, 1.05)
+
+plt.grid(True, linestyle = '--', alpha = 0.5)
+plt.legend()
+
+plt.tight_layout()
+
+plt.savefig('Breakthrough_Curves.png', dpi = 300, bbox_inches = 'tight')
+
+
+
